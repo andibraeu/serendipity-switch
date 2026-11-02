@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
@@ -36,4 +37,16 @@ inline size_t osc_write_float(uint8_t* dst, size_t cap, const char* path, float 
   dst[padded + 6] = (uint8_t)((bits >> 8) & 0xffu);
   dst[padded + 7] = (uint8_t)(bits & 0xffu);
   return total;
+}
+
+// Hängt eine Aktions-ID an den Pfad: "/retro/aktion" und 3 ergibt "/retro/aktion/3".
+// Gibt false zurück, wenn Basis oder Puffer nicht taugen.
+inline bool osc_action_path(char* dst, size_t cap, const char* base, int id) {
+  if (dst == nullptr || cap == 0 || base == nullptr || base[0] != '/' || id < 0) {
+    return false;
+  }
+  const size_t len = strlen(base);
+  const char* sep = base[len - 1] == '/' ? "" : "/";
+  const int n = snprintf(dst, cap, "%s%s%d", base, sep, id);
+  return n > 0 && (size_t)n < cap;
 }

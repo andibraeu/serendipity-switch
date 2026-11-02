@@ -164,9 +164,11 @@ button.tiny { padding: .45rem .7rem; margin: .3rem .3rem 0 0; font-size: .85rem;
         <label for="actions">Aktions-IDs, kommagetrennt</label>
         <input id="actions" name="actions" inputmode="numeric" placeholder="12, 15, 18" spellcheck="false">
         <p class="hint">Bei mehreren IDs wird bei jedem Treffer eine andere genommen. Eine schon laufende Funktion startet QLC+ nicht erneut.</p>
-        <button type="button" class="ghost tiny" id="loadFns">Funktionen laden</button>
-        <button type="button" class="ghost tiny" id="loadWidgets">Widgets laden</button>
-        <div id="funcs"></div>
+        <div id="loadBox">
+          <button type="button" class="ghost tiny" id="loadFns">Funktionen laden</button>
+          <button type="button" class="ghost tiny" id="loadWidgets">Widgets laden</button>
+          <div id="funcs"></div>
+        </div>
       </div>
       <div id="oscBox">
         <div class="row">
@@ -180,6 +182,7 @@ button.tiny { padding: .45rem .7rem; margin: .3rem .3rem 0 0; font-size: .85rem;
           </div>
         </div>
         <p class="hint">Universe 1 hört in QLC+ auf UDP 7700. Im Eingangsprofil den Assistenten laufen lassen und hier „Test“ drücken.</p>
+        <p class="hint">Mit Aktions-IDs geht ein Treffer an Pfad/ID, bei /retro/aktion und 1, 2, 3 also an /retro/aktion/1 bis /3. Ohne IDs an den Pfad selbst.</p>
       </div>
       <label for="pulse_ms">Impulsdauer (ms)</label>
       <input id="pulse_ms" name="pulse_ms" type="number" min="30" max="60000" value="200">
@@ -233,7 +236,7 @@ function odds(text) {
 function syncMode() {
   const mode = $("mode").value;
   $("oscBox").hidden = mode !== "osc";
-  $("actBox").hidden = mode === "osc";
+  $("loadBox").hidden = mode === "osc";
 }
 $("mode").addEventListener("change", syncMode);
 $("prob").addEventListener("input", () => { $("odds").textContent = odds($("prob").value); });

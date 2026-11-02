@@ -91,6 +91,15 @@ static void test_osc() {
   EXPECT(osc_write_float(buf, sizeof(buf), "/grobhand/hit", 1.0f) == 0);
   EXPECT(osc_write_float(buf, sizeof(buf), "grobhand", 1.0f) == 0);
   EXPECT(osc_write_float(buf, sizeof(buf), nullptr, 1.0f) == 0);
+
+  char path[24];
+  EXPECT(osc_action_path(path, sizeof(path), "/retro/aktion", 3));
+  EXPECT(strcmp(path, "/retro/aktion/3") == 0);
+  EXPECT(osc_action_path(path, sizeof(path), "/retro/aktion/", 12));
+  EXPECT(strcmp(path, "/retro/aktion/12") == 0);
+  EXPECT(!osc_action_path(path, sizeof(path), "retro", 1));
+  EXPECT(!osc_action_path(path, sizeof(path), "/retro/aktion", -1));
+  EXPECT(!osc_action_path(path, 8, "/retro/aktion", 1));
 }
 
 static void test_actions() {

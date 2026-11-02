@@ -343,6 +343,28 @@ void pushHistory(ChanceResult result) {
   history[n + 1] = '\0';
 }
 
+// Ohne Aktions-ID (id < 0) geht der Wert an den OSC-Pfad selbst, sonst an Pfad/ID.
+bool sendOsc(int id, float value) {
+  char path[64];
+  const char* target = settings.osc_path;
+  if (id >= 0) {
+    if (!osc_action_path(path, sizeof(path), settings.osc_path, id)) {
+      return false;
+    }
+    target = path;
+  }
+  uint8_t packet[160];
+  const size_t n = osc_write_float(packet, sizeof(packet), target, value);
+  if (n == 0 || !qlc_ip_ok || net_state != NET_ONLINE) {
+    return false;
+  }
+  if (!osc_udp.beginPacket(qlc_ip, settings.osc_port)) {
+    return false;
+  }
+  osc_udp.write(packet, n);
+  return osc_udp.endPacket() == 1;
+}
+
 bool sendStart(int id) {
   char msg[96];
   switch (settings.mode) {
@@ -359,18 +381,8 @@ bool sendStart(int id) {
       }
       snprintf(msg, sizeof(msg), "%d|255", id);
       return qlc->sendTXT(msg);
-    case MODE_OSC: {
-      uint8_t packet[160];
-      const size_t n = osc_write_float(packet, sizeof(packet), settings.osc_path, 1.0f);
-      if (n == 0 || !qlc_ip_ok || net_state != NET_ONLINE) {
-        return false;
-      }
-      if (!osc_udp.beginPacket(qlc_ip, settings.osc_port)) {
-        return false;
-      }
-      osc_udp.write(packet, n);
-      return osc_udp.endPacket() == 1;
-    }
+    case MODE_OSC:
+      return sendOsc(id, 1.0f);
   }
   return false;
 }
@@ -390,18 +402,8 @@ bool sendStop(int id) {
       }
       snprintf(msg, sizeof(msg), "%d|0", id);
       return qlc->sendTXT(msg);
-    case MODE_OSC: {
-      uint8_t packet[160];
-      const size_t n = osc_write_float(packet, sizeof(packet), settings.osc_path, 0.0f);
-      if (n == 0 || !qlc_ip_ok || net_state != NET_ONLINE) {
-        return false;
-      }
-      if (!osc_udp.beginPacket(qlc_ip, settings.osc_port)) {
-        return false;
-      }
-      osc_udp.write(packet, n);
-      return osc_udp.endPacket() == 1;
-    }
+    case MODE_OSC:
+      return sendOsc(id, 0.0f);
     case MODE_FUNCTION:
       return true;
   }
@@ -416,7 +418,11 @@ bool needsRelease() {
 void describeStart(int id) {
   char buf[96];
   if (settings.mode == MODE_OSC) {
-    snprintf(buf, sizeof(buf), "Treffer, OSC %s", settings.osc_path);
+    char path[64];
+    if (id < 0 || !osc_action_path(path, sizeof(path), settings.osc_path, id)) {
+      snprintf(path, sizeof(path), "%s", settings.osc_path);
+    }
+    snprintf(buf, sizeof(buf), "Treffer, OSC %s", path);
   } else if (settings.mode == MODE_WIDGET) {
     snprintf(buf, sizeof(buf), "Treffer, Widget %d", id);
   } else {
@@ -463,22 +469,21 @@ bool queueAction(uint32_t now, int forced_id) {
     setSummary("vorherige Aktion läuft noch");
     return false;
   }
-  int id = 0;
-  if (settings.mode != MODE_OSC) {
-    int ids[kMaxActions];
-    const int count = parse_action_ids(settings.actions, ids, kMaxActions);
-    if (count <= 0) {
-      setSummary("keine Aktion hinterlegt");
-      failures++;
-      return false;
-    }
-    if (forced_id >= 0) {
-      id = forced_id;
-    } else {
-      const int index = pick_action(count, chance.last_index, esp_random());
-      chance.last_index = index;
-      id = ids[index];
-    }
+  int ids[kMaxActions];
+  const int count = parse_action_ids(settings.actions, ids, kMaxActions);
+  // OSC kommt ohne IDs aus und sendet dann an den Pfad selbst (id bleibt -1).
+  if (count <= 0 && settings.mode != MODE_OSC) {
+    setSummary("keine Aktion hinterlegt");
+    failures++;
+    return false;
+  }
+  int id = -1;
+  if (forced_id >= 0) {
+    id = forced_id;
+  } else if (count > 0) {
+    const int index = pick_action(count, chance.last_index, esp_random());
+    chance.last_index = index;
+    id = ids[index];
   }
   setSummary("sende …");
   pending.active = true;

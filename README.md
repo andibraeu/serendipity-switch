@@ -172,6 +172,8 @@ python3 tools/qlc_ws.py osc 192.168.1.50 /grobhand/hit
 
 Das schickt Druck und Loslassen direkt hintereinander und reicht zum Lernen im Assistenten.
 
+Mehrere Aktionen per OSC: Aktions-IDs eintragen, dann hängt ein Treffer die ID an den Pfad. Pfad `/retro/aktion` mit Aktionen `1, 2, 3, 4` schickt `/retro/aktion/1` bis `/retro/aktion/4`, ausgewählt wie bei Funktionen und Widgets: zufällig, nie zweimal dieselbe direkt hintereinander. Ohne IDs geht alles an den Pfad selbst.
+
 ## Zufall
 
 Voreinstellung: **5 %**, also im Schnitt etwa jeder zwanzigste Druck. Danach **30 Sekunden Sperre**. In der Sperre passiert wieder nichts, auch kein neuer Würfel, damit eine Gruppe den Treffer nicht sofort wiederholt.
