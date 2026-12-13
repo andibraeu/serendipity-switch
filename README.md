@@ -30,10 +30,11 @@ Der Kontakt im Taster ist potentialfrei. Er sieht keine Netzspannung. Die origin
 | GPIO 27 | ein Pol des Schließers (NO) |
 | GND | anderer Pol des Schließers |
 | 3V3 | Power-LED über 330 Ω nach GND |
-| GPIO 33 | WLAN-LED über 330 Ω nach GND |
+| GPIO 33 | Netz-LED über 330 Ω nach GND |
 | GPIO 32 | Summer oder Piezo nach GND |
 | GPIO 2 | Bord-LED, schon auf dem DevKit |
 | GPIO 26 | nur wenn eine eigene Trefferlampe soll |
+| GPIO 18, 19, 23, 5, 4, 25 | optional: W5500-LAN-Modul, siehe unten |
 | USB oder 5 V | Versorgung |
 
 GPIO 27 hat einen internen Pull-up. Liegt der Kontakt offen, liest der Pin HIGH. Drücken zieht ihn auf GND, der Pin liest LOW. Genau ein Druck zählt, auch wenn jemand den Taster festhält.
@@ -50,19 +51,38 @@ GPIO 0, 2, 12 und 15 entscheiden beim Boot mit. Den Taster nicht dorthin legen. 
 
 Lange Leitung, mehr als ein, zwei Meter: verdrilltes Paar nehmen und 100 nF zwischen GPIO 27 und GND löten. Die Firmware entprellt zusätzlich 40 ms.
 
-### Power, WLAN, Klick
+### LAN mit W5500 (optional)
+
+Ein W5500-Modul bringt den Taster per Kabel ins Show-Netz. Es hängt am SPI-Bus des ESP32:
+
+| W5500 | ESP32 |
+| --- | --- |
+| 3V3 | 3V3, **nicht** 5 V, außer das Modul hat einen eigenen 5-V-Eingang mit Regler |
+| GND | GND |
+| SCLK | GPIO 18 |
+| MISO | GPIO 19 |
+| MOSI | GPIO 23 |
+| SCS | GPIO 5 |
+| RST | GPIO 4 |
+| INT | GPIO 25 |
+
+SPI-Leitungen kurz halten, unter 15 cm. GPIO 5 entscheidet beim Boot mit, CS liegt im Ruhezustand aber HIGH und stört nicht.
+
+Die Adresse kommt per DHCP. Hat das Kabel eine Adresse, schaltet die Firmware das WLAN ab und spricht QLC+ über LAN an. Fehlt das Kabel oder der DHCP-Server, läuft alles wie ohne Modul: Show-WLAN, sonst Einrichtungs-WLAN „Grobhand“. Wird der Taster beim Start gehalten, bleibt das Einrichtungs-WLAN trotz LAN an, bis ein WLAN gespeichert wird. Ohne Modul meldet der serielle Monitor „W5500 nicht gefunden“, der Rest läuft weiter.
+
+### Power, Netz, Klick
 
 Die Power-LED zeigt die Versorgung, nicht die Software. Sie hängt am Pin **3V3**, in Reihe mit 330 Ω, Kathode an GND. Sobald das Netzteil da ist, leuchtet sie, auch während der ESP32 noch startet.
 
 ```
 3V3    ── 330 Ω ── LED ── GND     an = Spannung da
-GPIO33 ── 330 Ω ── LED ── GND     an = Show-WLAN, blinkt = verbindet, aus = Einrichtung
+GPIO33 ── 330 Ω ── LED ── GND     an = Show-Netz, zuckt = Verkehr, blinkt = verbindet, aus = Einrichtung
 GPIO32 ── Summer ──────── GND     kurzer Klick bei jedem Druck
 ```
 
 Die LED-Kathode ist der kürzere Pin, der flache Rand am Gehäuse. Ohne Widerstand zieht eine LED mehr Strom, als der Pin mag.
 
-Die WLAN-LED bleibt dunkel im Einrichtungs-WLAN „Grobhand“, blinkt beim Verbinden und leuchtet dauerhaft, wenn das Show-Netz steht. Zusammen mit der Power-LED liest sich das so: nur Power heißt Strom da, aber noch kein Show-WLAN. Beide an heißt bereit.
+Die Netz-LED bleibt dunkel im Einrichtungs-WLAN „Grobhand“, blinkt beim Verbinden und leuchtet dauerhaft, wenn das Show-Netz über LAN oder WLAN steht. Schickt oder empfängt der Taster etwas (Seite, OSC, QLC+), geht sie kurz aus; bei Dauerverkehr flackert sie. Zusammen mit der Power-LED liest sich das so: nur Power heißt Strom da, aber noch kein Show-WLAN. Beide an heißt bereit.
 
 Der Klick kommt bei jedem Druck, auch bei Stille und in der Sperre. Er klingt immer gleich, damit man merkt, dass der Taster angekommen ist, ohne zu verraten, ob das Licht gleich etwas tut. Voreingestellt ist ein aktiver Summer: der piept, sobald Spannung anliegt. Module mit den Pins VCC, GND und I/O bekommen I/O an GPIO 32, GND an GND und VCC an 3V3, sofern das Modul 3,3 V verträgt. Ein nackter Piezo ohne Elektronik braucht auf der Einrichtungsseite das Häkchen „Piezo ohne Elektronik“.
 
@@ -189,8 +209,9 @@ Die Zähler auf der Seite gelten seit dem letzten Start und stehen nicht im Flas
 | Beobachtung | naheliegende Ursache |
 | --- | --- |
 | Power-LED aus | keine Versorgung, oder die LED sitzt verpolt |
-| WLAN-LED blinkt | Show-WLAN wird gesucht |
-| WLAN-LED aus, Power an | Einrichtungsmodus, oder die WLAN-LED ist in der Seite abgewählt |
+| Netz-LED blinkt | Show-WLAN wird gesucht |
+| Netz-LED aus, Power an | Einrichtungsmodus, oder die Netz-LED ist in der Seite abgewählt |
+| LAN-Kabel steckt, Seite zeigt WLAN | kein DHCP im LAN, oder SPI-Leitung vertauscht; serieller Monitor zeigt „W5500 nicht gefunden“ |
 | Bord-LED blinkt langsam | noch im WLAN „Grobhand“, Show-Netz fehlt oder war beim Start nicht da |
 | Druck ohne Klick | Häkchen „Klick bei jedem Druck“ aus, oder beim Piezo das Ton-Häkchen falsch |
 | Seite zeigt „QLC+ nicht verbunden“ | QLC+ ohne `--web`, falsche IP, Firewall, oder Client-Isolation |

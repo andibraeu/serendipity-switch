@@ -195,10 +195,10 @@ button.tiny { padding: .45rem .7rem; margin: .3rem .3rem 0 0; font-size: .85rem;
       <label class="check"><input id="led_diag" type="checkbox" name="led_diag" value="1">Bord-LED bei Treffer und im Einrichtungsmodus</label>
       <label class="check"><input id="led_active_low" type="checkbox" name="led_active_low" value="1">Bord-LED leuchtet bei LOW</label>
       <label class="check"><input id="led_hit" type="checkbox" name="led_hit" value="1">Lampe an GPIO 26 nur beim Treffer</label>
-      <label class="check"><input id="led_wifi" type="checkbox" name="led_wifi" value="1" checked>WLAN-LED an GPIO 33</label>
+      <label class="check"><input id="led_wifi" type="checkbox" name="led_wifi" value="1" checked>Netz-LED an GPIO 33</label>
       <label class="check"><input id="beep" type="checkbox" name="beep" value="1" checked>Klick bei jedem Druck, GPIO 32</label>
       <label class="check"><input id="beep_passive" type="checkbox" name="beep_passive" value="1">Piezo ohne Elektronik, kurzer Ton statt Schaltsignal</label>
-      <p class="hint">Die Power-LED hängt an 3V3 und leuchtet mit der Versorgung. Die WLAN-LED leuchtet im Show-Netz und blinkt beim Verbinden. Der Klick kommt bei jedem Druck und klingt immer gleich. Fehlversuche lassen das Licht aus.</p>
+      <p class="hint">Die Power-LED hängt an 3V3 und leuchtet mit der Versorgung. Die Netz-LED leuchtet im Show-Netz (LAN oder WLAN), blinkt beim Verbinden und zuckt bei Verkehr kurz aus. Der Klick kommt bei jedem Druck und klingt immer gleich. Fehlversuche lassen das Licht aus.</p>
     </section>
   </form>
 
@@ -210,6 +210,7 @@ button.tiny { padding: .45rem .7rem; margin: .3rem .3rem 0 0; font-size: .85rem;
       <label for="wifi_pass">Passwort</label>
       <input id="wifi_pass" name="password" type="password" autocomplete="new-password" placeholder="leer lassen = behalten">
       <label class="check"><input type="checkbox" name="clear_password" value="1">WLAN-Passwort löschen</label>
+      <p class="hint">Steckt ein LAN-Kabel mit DHCP, läuft alles darüber und das WLAN bleibt aus. Das WLAN springt ein, sobald das Kabel fehlt.</p>
       <p class="hint">Gastnetze mit Client-Isolation trennen den Taster von QLC+. Beide müssen sich sehen können.</p>
       <button type="submit">WLAN speichern</button>
       <button type="button" class="ghost" id="reset">Werkseinstellungen</button>
@@ -281,9 +282,11 @@ function renderHistory(text) {
 }
 
 function renderStatus(s) {
-  const netName = {ap: "Einrichtung", joining: "verbinde …", online: s.ssid || "im WLAN"}[s.net] || s.net;
+  const online = s.link === "lan" ? "LAN" : (s.ssid || "im WLAN");
+  const netName = {ap: "Einrichtung", joining: "verbinde …", online: online}[s.net] || s.net;
   $("net").textContent = netName;
-  $("ip").textContent = s.ip ? ("Seite unter http://" + s.ip + "  ·  grobhand.local") : "";
+  const lan = s.net === "ap" && s.lan_ip ? "  ·  LAN http://" + s.lan_ip : "";
+  $("ip").textContent = s.ip ? ("Seite unter http://" + s.ip + "  ·  grobhand.local" + lan) : "";
   $("qlc").textContent = s.mode === "osc"
     ? ("OSC nach " + (s.host || "—") + ":" + s.osc_port)
     : ("QLC+ " + (s.qlc ? "verbunden" : "nicht verbunden") + (s.host ? " · " + s.host : ""));

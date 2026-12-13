@@ -1,7 +1,9 @@
 #include <Arduino.h>
 #include <DNSServer.h>
 #include <ESPmDNS.h>
+#include <ETH.h>
 #include <Preferences.h>
+#include <SPI.h>
 #include <WebServer.h>
 #include <WebSocketsClient.h>
 #include <WiFi.h>
@@ -26,19 +28,34 @@ constexpr int kPinLedDiag = 2;
 constexpr int kPinLedHit = 26;
 constexpr int kPinLedWifi = 33;
 constexpr int kPinBeep = 32;
-constexpr uint8_t kBeepChannel = 0;
+// W5500 am VSPI-Bus.
+constexpr int kPinEthSck = 18;
+constexpr int kPinEthMiso = 19;
+constexpr int kPinEthMosi = 23;
+constexpr int kPinEthCs = 5;
+constexpr int kPinEthRst = 4;
+constexpr int kPinEthIrq = 25;
 constexpr uint32_t kBeepMs = 50;
 constexpr uint32_t kDebounceMs = 40;
 constexpr uint32_t kJoinTimeoutMs = 18000;
 constexpr uint32_t kSendGraceMs = 3000;
+// Verkehr: LED kurz aus, danach mindestens so lange an, damit Dauerverkehr sichtbar blinkt.
+constexpr uint32_t kTrafficOffMs = 40;
+constexpr uint32_t kTrafficCycleMs = 120;
 
-enum NetState : uint8_t { NET_JOINING, NET_ONLINE, NET_AP };
+// Zustand des WLANs. NET_OFF heißt: LAN trägt, WLAN ist aus.
+enum NetState : uint8_t { NET_JOINING, NET_ONLINE, NET_AP, NET_OFF };
 
 Settings settings;
 ChanceState chance;
 NetState net_state = NET_AP;
 bool mdns_started = false;
 bool allow_ap_fallback = true;
+bool eth_started = false;
+bool eth_up = false;
+// Taster beim Start gehalten: Einrichtungs-AP bleibt auch bei LAN an.
+bool setup_forced = false;
+uint32_t traffic_at = 0;
 
 WebServer http(80);
 DNSServer dns;
@@ -231,8 +248,8 @@ void prepareWifiLed() {
 void prepareBeep() {
   beep_on = false;
   if (beep_ledc) {
-    ledcWriteTone(kBeepChannel, 0);
-    ledcDetachPin(kPinBeep);
+    ledcWriteTone(kPinBeep, 0);
+    ledcDetach(kPinBeep);
     beep_ledc = false;
   }
   if (!settings.beep) {
@@ -240,9 +257,8 @@ void prepareBeep() {
     return;
   }
   if (settings.beep_passive) {
-    ledcSetup(kBeepChannel, 2000, 8);
-    ledcAttachPin(kPinBeep, kBeepChannel);
-    ledcWriteTone(kBeepChannel, 0);
+    ledcAttach(kPinBeep, 2000, 8);
+    ledcWriteTone(kPinBeep, 0);
     beep_ledc = true;
     return;
   }
@@ -255,7 +271,7 @@ void startBeep(uint32_t now) {
     return;
   }
   if (settings.beep_passive) {
-    ledcWriteTone(kBeepChannel, 1850);
+    ledcWriteTone(kPinBeep, 1850);
   } else {
     digitalWrite(kPinBeep, HIGH);
   }
@@ -269,7 +285,7 @@ void serviceBeep(uint32_t now) {
   }
   beep_on = false;
   if (settings.beep && settings.beep_passive) {
-    ledcWriteTone(kBeepChannel, 0);
+    ledcWriteTone(kPinBeep, 0);
     return;
   }
   if (settings.beep) {
@@ -277,13 +293,25 @@ void serviceBeep(uint32_t now) {
   }
 }
 
+bool isOnline() {
+  return eth_up || net_state == NET_ONLINE;
+}
+
+// Jeder eigene Verkehr (HTTP, OSC, QLC+) lässt die Netz-LED kurz zucken.
+void noteTraffic(uint32_t now) {
+  if (traffic_at != 0 && (uint32_t)(now - traffic_at) < kTrafficCycleMs) {
+    return;
+  }
+  traffic_at = now | 1u;
+}
+
 void serviceWifiLed(uint32_t now) {
   if (!settings.led_wifi) {
     return;
   }
   bool on = false;
-  if (net_state == NET_ONLINE) {
-    on = true;
+  if (isOnline()) {
+    on = traffic_at == 0 || (uint32_t)(now - traffic_at) >= kTrafficOffMs;
   } else if (net_state == NET_JOINING) {
     on = ((now / 250) % 2) == 0;
   }
@@ -355,14 +383,26 @@ bool sendOsc(int id, float value) {
   }
   uint8_t packet[160];
   const size_t n = osc_write_float(packet, sizeof(packet), target, value);
-  if (n == 0 || !qlc_ip_ok || net_state != NET_ONLINE) {
+  if (n == 0 || !qlc_ip_ok || !isOnline()) {
     return false;
   }
   if (!osc_udp.beginPacket(qlc_ip, settings.osc_port)) {
     return false;
   }
   osc_udp.write(packet, n);
-  return osc_udp.endPacket() == 1;
+  if (osc_udp.endPacket() != 1) {
+    return false;
+  }
+  noteTraffic(millis());
+  return true;
+}
+
+bool qlcSend(const char* msg) {
+  if (qlc == nullptr || !qlc->sendTXT(msg)) {
+    return false;
+  }
+  noteTraffic(millis());
+  return true;
 }
 
 bool sendStart(int id) {
@@ -374,13 +414,13 @@ bool sendStart(int id) {
         return false;
       }
       snprintf(msg, sizeof(msg), "QLC+API|setFunctionStatus|%d|1", id);
-      return qlc->sendTXT(msg);
+      return qlcSend(msg);
     case MODE_WIDGET:
       if (qlc == nullptr || !qlc_connected) {
         return false;
       }
       snprintf(msg, sizeof(msg), "%d|255", id);
-      return qlc->sendTXT(msg);
+      return qlcSend(msg);
     case MODE_OSC:
       return sendOsc(id, 1.0f);
   }
@@ -395,13 +435,13 @@ bool sendStop(int id) {
         return false;
       }
       snprintf(msg, sizeof(msg), "QLC+API|setFunctionStatus|%d|0", id);
-      return qlc->sendTXT(msg);
+      return qlcSend(msg);
     case MODE_WIDGET:
       if (qlc == nullptr || !qlc_connected) {
         return false;
       }
       snprintf(msg, sizeof(msg), "%d|0", id);
-      return qlc->sendTXT(msg);
+      return qlcSend(msg);
     case MODE_OSC:
       return sendOsc(id, 0.0f);
     case MODE_FUNCTION:
@@ -549,10 +589,10 @@ void resolveHost() {
     qlc_ip_ok = true;
     return;
   }
-  if (net_state != NET_ONLINE) {
+  if (!isOnline()) {
     return;
   }
-  qlc_ip_ok = WiFi.hostByName(settings.qlc_host, qlc_ip) == 1;
+  qlc_ip_ok = Network.hostByName(settings.qlc_host, qlc_ip) == 1;
 }
 
 void onQlcEvent(WStype_t type, uint8_t* payload, size_t length) {
@@ -561,7 +601,7 @@ void onQlcEvent(WStype_t type, uint8_t* payload, size_t length) {
       qlc_connected = true;
       Serial.println("QLC+ verbunden");
       if (qlc != nullptr) {
-        qlc->sendTXT("QLC+API|getFunctionsList");
+        qlcSend("QLC+API|getFunctionsList");
       }
       break;
     case WStype_DISCONNECTED:
@@ -569,6 +609,7 @@ void onQlcEvent(WStype_t type, uint8_t* payload, size_t length) {
       Serial.println("QLC+ getrennt");
       break;
     case WStype_TEXT:
+      noteTraffic(millis());
       if (payload == nullptr) {
         break;
       }
@@ -597,7 +638,7 @@ void connectQlc() {
   delete qlc;
   qlc = nullptr;
   qlc_connected = false;
-  if (net_state != NET_ONLINE || settings.mode == MODE_OSC || settings.qlc_host[0] == '\0') {
+  if (!isOnline() || settings.mode == MODE_OSC || settings.qlc_host[0] == '\0') {
     return;
   }
   qlc = new WebSocketsClient();
@@ -612,10 +653,12 @@ void connectQlc() {
 }
 
 void enterAp() {
+  if (!eth_up) {
+    delete qlc;
+    qlc = nullptr;
+    qlc_connected = false;
+  }
   net_state = NET_AP;
-  delete qlc;
-  qlc = nullptr;
-  qlc_connected = false;
   dns.stop();
   WiFi.disconnect(true);
   WiFi.mode(WIFI_AP);
@@ -642,11 +685,30 @@ void enterSta() {
   Serial.printf("Verbinde mit %s\n", settings.ssid);
 }
 
-void onOnline() {
-  allow_ap_fallback = false;
-  net_state = NET_ONLINE;
-  Serial.print("WLAN ");
-  Serial.println(WiFi.localIP());
+// LAN trägt: WLAN samt AP abschalten, sonst laufen zwei Wege ins Show-Netz.
+void wifiOff() {
+  if (net_state == NET_OFF) {
+    return;
+  }
+  dns.stop();
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+  net_state = NET_OFF;
+  Serial.println("WLAN aus, LAN trägt");
+}
+
+// LAN hat Vorrang, dann das Show-WLAN, sonst der Einrichtungs-AP.
+void startWifi() {
+  if (eth_up && !setup_forced) {
+    wifiOff();
+  } else if (setup_forced || settings.ssid[0] == '\0') {
+    enterAp();
+  } else {
+    enterSta();
+  }
+}
+
+void startOnlineServices() {
   if (!mdns_started) {
     mdns_started = MDNS.begin("grobhand");
     if (mdns_started) {
@@ -655,6 +717,69 @@ void onOnline() {
   }
   resolveHost();
   connectQlc();
+}
+
+void onOnline() {
+  allow_ap_fallback = false;
+  net_state = NET_ONLINE;
+  Serial.print("WLAN ");
+  Serial.println(WiFi.localIP());
+  startOnlineServices();
+}
+
+void startEth() {
+  SPI.begin(kPinEthSck, kPinEthMiso, kPinEthMosi);
+  eth_started = ETH.begin(ETH_PHY_W5500, 1, kPinEthCs, kPinEthIrq, kPinEthRst, SPI);
+  if (!eth_started) {
+    Serial.println("W5500 nicht gefunden, nur WLAN");
+  }
+}
+
+void onEthUp() {
+  Serial.print("LAN ");
+  Serial.println(ETH.localIP());
+  if (!setup_forced) {
+    wifiOff();
+  }
+  qlc_ip_ok = false;
+  startOnlineServices();
+}
+
+void onEthDown() {
+  Serial.println("LAN weg");
+  delete qlc;
+  qlc = nullptr;
+  qlc_connected = false;
+  qlc_ip_ok = false;
+  if (net_state == NET_OFF) {
+    startWifi();
+  } else if (net_state == NET_ONLINE) {
+    startOnlineServices();
+  }
+}
+
+// Kabel gezogen meldet linkUp() sofort, die DHCP-Adresse verfällt erst viel später.
+void serviceEth() {
+  const bool up = eth_started && ETH.linkUp() && ETH.hasIP();
+  if (up == eth_up) {
+    return;
+  }
+  eth_up = up;
+  if (up) {
+    onEthUp();
+  } else {
+    onEthDown();
+  }
+}
+
+IPAddress currentIp() {
+  if (net_state == NET_AP) {
+    return WiFi.softAPIP();
+  }
+  if (eth_up) {
+    return ETH.localIP();
+  }
+  return WiFi.localIP();
 }
 
 void sendJsonError(int code, const char* message) {
@@ -691,13 +816,15 @@ void handleStatus() {
     http.send(500, "application/json", "{\"ok\":false}");
     return;
   }
-  const IPAddress ip = net_state == NET_AP ? WiFi.softAPIP() : WiFi.localIP();
-  const char* net = net_state == NET_AP ? "ap" : net_state == NET_JOINING ? "joining" : "online";
+  const IPAddress ip = currentIp();
+  const char* net = net_state == NET_AP ? "ap" : isOnline() ? "online" : "joining";
+  const char* link = eth_up ? "lan" : net_state == NET_ONLINE ? "wlan" : "";
+  const String lan_ip = eth_up ? ETH.localIP().toString() : String("");
   char prob[8];
   snprintf(prob, sizeof(prob), "%u.%u", settings.probability_tenths / 10,
            settings.probability_tenths % 10);
   appendf(&buf,
-          "{\"net\":\"%s\",\"ip\":\"%s\",\"ssid\":\"%s\",\"qlc\":%s,\"mode\":\"%s\","
+          "{\"net\":\"%s\",\"link\":\"%s\",\"lan_ip\":\"%s\",\"ip\":\"%s\",\"ssid\":\"%s\",\"qlc\":%s,\"mode\":\"%s\","
           "\"host\":\"%s\",\"port\":%u,\"osc_port\":%u,\"osc_path\":\"%s\","
           "\"actions\":\"%s\",\"user\":\"%s\",\"prob\":\"%s\",\"lockout_s\":%lu,"
           "\"pity_after\":%u,\"pulse_ms\":%u,\"led_diag\":%u,\"led_hit\":%u,"
@@ -705,7 +832,7 @@ void handleStatus() {
           "\"button_nc\":%u,\"presses\":%lu,\"hits\":%lu,"
           "\"misses\":%lu,\"locked\":%lu,\"failures\":%lu,\"streak\":%u,"
           "\"history\":\"%s\",\"last\":\"%s\"}",
-          net, ip.toString().c_str(), ssid_e, qlc_connected ? "true" : "false",
+          net, link, lan_ip.c_str(), ip.toString().c_str(), ssid_e, qlc_connected ? "true" : "false",
           trigger_mode_name(settings.mode), host_e, settings.qlc_port, settings.osc_port, path_e,
           acts_e, user_e, prob, (unsigned long)(settings.lockout_ms / 1000ul), settings.pity_after,
           settings.pulse_ms, settings.led_diag, settings.led_hit, settings.led_active_low,
@@ -821,7 +948,7 @@ void handleQlcQuery() {
   }
   String message = "QLC+API|";
   message += cmd;
-  qlc->sendTXT(message);
+  qlcSend(message.c_str());
   http.send(200, "application/json; charset=utf-8", "{\"ok\":true}");
 }
 
@@ -852,28 +979,36 @@ void handleSerial() {
       queueAction(now, -1);
     } else if (key == 's') {
       Serial.printf("Drücke %lu, Treffer %lu, IP %s, QLC %s\n", (unsigned long)presses,
-                    (unsigned long)hits, WiFi.localIP().toString().c_str(),
+                    (unsigned long)hits, currentIp().toString().c_str(),
                     qlc_connected ? "ja" : "nein");
     }
   }
 }
 
+// Jede HTTP-Anfrage zählt als Verkehr für die Netz-LED.
+template <void (*Handler)()>
+void traced() {
+  noteTraffic(millis());
+  Handler();
+}
+
 void startHttp() {
-  http.on("/", HTTP_GET, sendPage);
-  http.on("/api/status", HTTP_GET, handleStatus);
-  http.on("/api/show", HTTP_POST, handleShow);
-  http.on("/api/wifi", HTTP_POST, handleWifi);
-  http.on("/api/test", HTTP_POST, handleTest);
-  http.on("/api/qlc", HTTP_POST, handleQlcQuery);
-  http.on("/api/qlc-cache", HTTP_GET, handleCache);
-  http.on("/api/reset", HTTP_POST, handleReset);
+  http.on("/", HTTP_GET, traced<sendPage>);
+  http.on("/api/status", HTTP_GET, traced<handleStatus>);
+  http.on("/api/show", HTTP_POST, traced<handleShow>);
+  http.on("/api/wifi", HTTP_POST, traced<handleWifi>);
+  http.on("/api/test", HTTP_POST, traced<handleTest>);
+  http.on("/api/qlc", HTTP_POST, traced<handleQlcQuery>);
+  http.on("/api/qlc-cache", HTTP_GET, traced<handleCache>);
+  http.on("/api/reset", HTTP_POST, traced<handleReset>);
   http.on("/favicon.ico", HTTP_GET, []() { http.send(204, "text/plain", ""); });
   const char* probes[] = {"/generate_204", "/gen_204", "/hotspot-detect.html",
                           "/connecttest.txt", "/ncsi.txt", "/fwlink"};
   for (const char* path : probes) {
-    http.on(path, HTTP_GET, sendPage);
+    http.on(path, HTTP_GET, traced<sendPage>);
   }
   http.onNotFound([]() {
+    noteTraffic(millis());
     if (http.method() == HTTP_GET) {
       sendPage();
       return;
@@ -909,14 +1044,15 @@ void setup() {
     setup_hold = rawPressed() && (uint32_t)(millis() - started) >= 2500;
   }
 
-  if (setup_hold || settings.ssid[0] == '\0') {
-    if (setup_hold) {
-      Serial.println("Taster beim Start gehalten: Einrichtung");
-    }
-    enterAp();
-  } else {
-    enterSta();
+  if (setup_hold) {
+    Serial.println("Taster beim Start gehalten: Einrichtung");
   }
+  setup_forced = setup_hold;
+  // Der Hostname gilt für LAN und WLAN, er muss vor dem Start der Schnittstellen stehen.
+  Network.setHostname("grobhand");
+  // LAN und WLAN starten parallel. Bekommt das LAN eine Adresse, geht das WLAN aus.
+  startEth();
+  startWifi();
   // Sockets erst nach WiFi.mode(), vorher steht der lwIP-Stack noch nicht.
   osc_udp.begin(9001);
   startHttp();
@@ -935,6 +1071,7 @@ void loop() {
   servicePending(now);
   serviceLeds(now);
   handleSerial();
+  serviceEth();
 
   if (net_state == NET_JOINING && WiFi.status() == WL_CONNECTED) {
     onOnline();
@@ -959,9 +1096,9 @@ void loop() {
 
   if (qlc_connected && qlc != nullptr && (uint32_t)(now - last_qlc_ping) > 20000) {
     last_qlc_ping = now;
-    qlc->sendTXT("QLC+API|isProjectLoaded");
+    qlcSend("QLC+API|isProjectLoaded");
   }
-  if (net_state == NET_ONLINE && settings.mode == MODE_OSC && !qlc_ip_ok &&
+  if (isOnline() && settings.mode == MODE_OSC && !qlc_ip_ok &&
       (uint32_t)(now - last_resolve) > 5000) {
     last_resolve = now;
     resolveHost();
@@ -973,11 +1110,9 @@ void loop() {
     }
     if (want_wifi) {
       want_wifi = false;
-      if (settings.ssid[0] == '\0') {
-        enterAp();
-      } else {
-        enterSta();
-      }
+      // Wer ein WLAN speichert, ist mit der Einrichtung fertig.
+      setup_forced = false;
+      startWifi();
     }
     if (want_qlc) {
       want_qlc = false;
