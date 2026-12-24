@@ -194,6 +194,10 @@ Das schickt Druck und Loslassen direkt hintereinander und reicht zum Lernen im A
 
 Mehrere Aktionen per OSC: Aktions-IDs eintragen, dann hängt ein Treffer die ID an den Pfad. Pfad `/retro/aktion` mit Aktionen `1, 2, 3, 4` schickt `/retro/aktion/1` bis `/retro/aktion/4`, ausgewählt wie bei Funktionen und Widgets: zufällig, nie zweimal dieselbe direkt hintereinander. Ohne IDs geht alles an den Pfad selbst.
 
+Bis zu 16 verschiedene Aktions-IDs sind möglich. Eine mehrfach eingetragene ID wird öfter gewählt: bei `12, 12, 15, 18` hat die 12 doppeltes Gewicht. Insgesamt gehen 32 Einträge, Wiederholungen mitgezählt. Die Seite speichert gleiche IDs hintereinander, also `12,12,15,18`. Weil dieselbe Aktion nie zweimal direkt hintereinander kommt, wirkt die Gewichtung schwächer als die reinen Zahlen: keine ID kommt öfter als jedes zweite Mal dran, und bei nur zwei verschiedenen IDs wechseln sie sich immer ab, egal wie gewichtet.
+
+Nieten-Aktion: Eine einzelne ID, die bei jedem Druck ohne Treffer ausgelöst wird, in jedem Modus genauso wie eine Treffer-Aktion. Mit `/retro/aktion` und Nieten-Aktion `15` geht eine Niete also an `/retro/aktion/15`. Sie läuft nicht in die Zufallsauswahl ein. In der Sperrzeit nach einem Treffer und solange noch eine Aktion läuft, bleibt es still. Leer heißt: Stille wie bisher.
+
 ## Zufall
 
 Voreinstellung: **5 %**, also im Schnitt etwa jeder zwanzigste Druck. Danach **30 Sekunden Sperre**. In der Sperre passiert wieder nichts, auch kein neuer Würfel, damit eine Gruppe den Treffer nicht sofort wiederholt.

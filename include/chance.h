@@ -67,20 +67,34 @@ inline ChanceResult chance_on_press(const ChanceConfig& cfg, ChanceState& state,
   return CHANCE_MISS;
 }
 
-// Wählt einen Index. Bei mehr als einem Eintrag nicht direkt denselben wie zuletzt.
-inline int pick_action(int count, int last_index, uint32_t rnd) {
+// Wählt einen Index, gewichtet nach weights. Bei mehr als einem Eintrag nie direkt denselben
+// wie zuletzt: dessen Gewicht fällt für diesen Wurf weg, die übrigen behalten ihr Verhältnis.
+inline int pick_action(const uint8_t* weights, int count, int last_index, uint32_t rnd) {
   if (count <= 0) {
     return -1;
   }
   if (count == 1) {
     return 0;
   }
-  if (last_index < 0 || last_index >= count) {
-    return (int)(rnd % (uint32_t)count);
+  const int skip = (last_index >= 0 && last_index < count) ? last_index : -1;
+  uint32_t total = 0;
+  for (int i = 0; i < count; i++) {
+    if (i != skip) {
+      total += weights[i];
+    }
   }
-  uint32_t choice = rnd % (uint32_t)(count - 1);
-  if ((int)choice >= last_index) {
-    choice++;
+  if (total == 0) {
+    return -1;
   }
-  return (int)choice;
+  uint32_t roll = rnd % total;
+  for (int i = 0; i < count; i++) {
+    if (i == skip) {
+      continue;
+    }
+    if (roll < weights[i]) {
+      return i;
+    }
+    roll -= weights[i];
+  }
+  return -1;
 }

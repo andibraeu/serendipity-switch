@@ -94,6 +94,7 @@ uint32_t last_resolve = 0;
 struct Pending {
   bool active;
   int id;
+  bool miss;
   uint8_t phase;
   uint32_t stop_at;
   uint32_t give_up_at;
@@ -170,6 +171,7 @@ void loadSettings() {
     settings.beep = prefs.getUChar("beep", settings.beep);
     settings.beep_passive = prefs.getUChar("bpass", settings.beep_passive);
     settings.button_nc = prefs.getUChar("bnc", settings.button_nc);
+    settings.miss_action = prefs.getInt("miss", settings.miss_action);
   }
   prefs.end();
   if (settings.mode > MODE_OSC) {
@@ -191,6 +193,7 @@ void saveSettings() {
   prefs.putString("host", settings.qlc_host);
   prefs.putString("opath", settings.osc_path);
   prefs.putString("acts", settings.actions);
+  prefs.putInt("miss", settings.miss_action);
   prefs.putString("quser", settings.qlc_user);
   prefs.putString("qpass", settings.qlc_pass);
   prefs.putUShort("port", settings.qlc_port);
@@ -457,16 +460,17 @@ bool needsRelease() {
 
 void describeStart(int id) {
   char buf[96];
+  const char* what = pending.miss ? "Niete" : "Treffer";
   if (settings.mode == MODE_OSC) {
     char path[64];
     if (id < 0 || !osc_action_path(path, sizeof(path), settings.osc_path, id)) {
       snprintf(path, sizeof(path), "%s", settings.osc_path);
     }
-    snprintf(buf, sizeof(buf), "Treffer, OSC %s", path);
+    snprintf(buf, sizeof(buf), "%s, OSC %s", what, path);
   } else if (settings.mode == MODE_WIDGET) {
-    snprintf(buf, sizeof(buf), "Treffer, Widget %d", id);
+    snprintf(buf, sizeof(buf), "%s, Widget %d", what, id);
   } else {
-    snprintf(buf, sizeof(buf), "Treffer, Funktion %d", id);
+    snprintf(buf, sizeof(buf), "%s, Funktion %d", what, id);
   }
   setSummary(buf);
   Serial.println(buf);
@@ -491,7 +495,7 @@ void servicePending(uint32_t now) {
     if ((int32_t)(now - pending.give_up_at) >= 0) {
       pending.active = false;
       failures++;
-      setSummary("Treffer, Senden fehlgeschlagen");
+      setSummary(pending.miss ? "Niete, Senden fehlgeschlagen" : "Treffer, Senden fehlgeschlagen");
       Serial.println("Senden fehlgeschlagen");
     }
     return;
@@ -504,15 +508,17 @@ void servicePending(uint32_t now) {
   }
 }
 
-bool queueAction(uint32_t now, int forced_id) {
+bool queueAction(uint32_t now, int forced_id, bool miss = false) {
   if (pending.active) {
     setSummary("vorherige Aktion läuft noch");
     return false;
   }
   int ids[kMaxActions];
-  const int count = parse_action_ids(settings.actions, ids, kMaxActions);
+  uint8_t weights[kMaxActions];
+  const int count =
+      parse_action_ids(settings.actions, ids, weights, kMaxActions, kMaxActionEntries);
   // OSC kommt ohne IDs aus und sendet dann an den Pfad selbst (id bleibt -1).
-  if (count <= 0 && settings.mode != MODE_OSC) {
+  if (forced_id < 0 && count <= 0 && settings.mode != MODE_OSC) {
     setSummary("keine Aktion hinterlegt");
     failures++;
     return false;
@@ -521,13 +527,14 @@ bool queueAction(uint32_t now, int forced_id) {
   if (forced_id >= 0) {
     id = forced_id;
   } else if (count > 0) {
-    const int index = pick_action(count, chance.last_index, esp_random());
+    const int index = pick_action(weights, count, chance.last_index, esp_random());
     chance.last_index = index;
     id = ids[index];
   }
   setSummary("sende …");
   pending.active = true;
   pending.id = id;
+  pending.miss = miss;
   pending.phase = 0;
   pending.give_up_at = now + kSendGraceMs;
   servicePending(now);
@@ -550,6 +557,10 @@ void onPress(uint32_t now) {
     misses++;
     setSummary("Stille");
     Serial.printf("Druck: Stille (%u in Folge)\n", chance.misses_in_row);
+    // Läuft noch eine Aktion, fällt die Niete still aus statt einen Fehler zu zählen.
+    if (settings.miss_action >= 0 && !pending.active) {
+      queueAction(now, settings.miss_action, true);
+    }
     return;
   }
   hits++;
@@ -805,7 +816,8 @@ void handleStatus() {
   char host_e[140];
   char path_e[120];
   char user_e[80];
-  char acts_e[120];
+  char acts_e[280];
+  char miss_s[12] = "";
   char last_e[200];
   if (!json_escape(settings.ssid, ssid_e, sizeof(ssid_e)) ||
       !json_escape(settings.qlc_host, host_e, sizeof(host_e)) ||
@@ -820,13 +832,16 @@ void handleStatus() {
   const char* net = net_state == NET_AP ? "ap" : isOnline() ? "online" : "joining";
   const char* link = eth_up ? "lan" : net_state == NET_ONLINE ? "wlan" : "";
   const String lan_ip = eth_up ? ETH.localIP().toString() : String("");
+  if (settings.miss_action >= 0) {
+    snprintf(miss_s, sizeof(miss_s), "%ld", (long)settings.miss_action);
+  }
   char prob[8];
   snprintf(prob, sizeof(prob), "%u.%u", settings.probability_tenths / 10,
            settings.probability_tenths % 10);
   appendf(&buf,
           "{\"net\":\"%s\",\"link\":\"%s\",\"lan_ip\":\"%s\",\"ip\":\"%s\",\"ssid\":\"%s\",\"qlc\":%s,\"mode\":\"%s\","
           "\"host\":\"%s\",\"port\":%u,\"osc_port\":%u,\"osc_path\":\"%s\","
-          "\"actions\":\"%s\",\"user\":\"%s\",\"prob\":\"%s\",\"lockout_s\":%lu,"
+          "\"actions\":\"%s\",\"miss_action\":\"%s\",\"user\":\"%s\",\"prob\":\"%s\",\"lockout_s\":%lu,"
           "\"pity_after\":%u,\"pulse_ms\":%u,\"led_diag\":%u,\"led_hit\":%u,"
           "\"led_active_low\":%u,\"led_wifi\":%u,\"beep\":%u,\"beep_passive\":%u,"
           "\"button_nc\":%u,\"presses\":%lu,\"hits\":%lu,"
@@ -834,7 +849,7 @@ void handleStatus() {
           "\"history\":\"%s\",\"last\":\"%s\"}",
           net, link, lan_ip.c_str(), ip.toString().c_str(), ssid_e, qlc_connected ? "true" : "false",
           trigger_mode_name(settings.mode), host_e, settings.qlc_port, settings.osc_port, path_e,
-          acts_e, user_e, prob, (unsigned long)(settings.lockout_ms / 1000ul), settings.pity_after,
+          acts_e, miss_s, user_e, prob, (unsigned long)(settings.lockout_ms / 1000ul), settings.pity_after,
           settings.pulse_ms, settings.led_diag, settings.led_hit, settings.led_active_low,
           settings.led_wifi, settings.beep, settings.beep_passive, settings.button_nc,
           (unsigned long)presses, (unsigned long)hits, (unsigned long)misses,
@@ -847,7 +862,7 @@ void handleStatus() {
 }
 
 ShowInput readShowInput(String& prob, String& lockout, String& pity, String& mode, String& host,
-                        String& port, String& osc_port, String& path, String& actions, String& pulse,
+                        String& port, String& osc_port, String& path, String& actions, String& miss, String& pulse,
                         String& user, String& pass) {
   prob = http.arg("prob");
   lockout = http.arg("lockout_s");
@@ -858,6 +873,7 @@ ShowInput readShowInput(String& prob, String& lockout, String& pity, String& mod
   osc_port = http.arg("osc_port");
   path = http.arg("osc_path");
   actions = http.arg("actions");
+  miss = http.arg("miss_action");
   pulse = http.arg("pulse_ms");
   user = http.arg("qlc_user");
   pass = http.arg("qlc_pass");
@@ -871,6 +887,7 @@ ShowInput readShowInput(String& prob, String& lockout, String& pity, String& mod
   in.osc_port = osc_port.c_str();
   in.osc_path = path.c_str();
   in.actions = actions.c_str();
+  in.miss_action = miss.c_str();
   in.pulse_ms = pulse.c_str();
   in.qlc_user = user.c_str();
   in.qlc_pass = pass.c_str();
@@ -886,9 +903,9 @@ ShowInput readShowInput(String& prob, String& lockout, String& pity, String& mod
 }
 
 void handleShow() {
-  String prob, lockout, pity, mode, host, port, osc_port, path, actions, pulse, user, pass;
-  const ShowInput in =
-      readShowInput(prob, lockout, pity, mode, host, port, osc_port, path, actions, pulse, user, pass);
+  String prob, lockout, pity, mode, host, port, osc_port, path, actions, miss, pulse, user, pass;
+  const ShowInput in = readShowInput(prob, lockout, pity, mode, host, port, osc_port, path, actions,
+                                     miss, pulse, user, pass);
   const char* error = nullptr;
   if (!settings_apply_show(&settings, &in, &error)) {
     sendJsonError(400, error != nullptr ? error : "Eingabe ungültig");

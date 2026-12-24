@@ -16,7 +16,8 @@ struct Settings {
   uint16_t qlc_port;
   uint16_t osc_port;
   char osc_path[49];
-  char actions[81];
+  char actions[257];
+  int32_t miss_action;  // -1 = bei einer Niete nichts senden
   char qlc_user[33];
   char qlc_pass[65];
   uint16_t probability_tenths;
@@ -43,6 +44,7 @@ struct ShowInput {
   const char* osc_port;
   const char* osc_path;
   const char* actions;
+  const char* miss_action;
   const char* pulse_ms;
   const char* qlc_user;
   const char* qlc_pass;
@@ -56,7 +58,8 @@ struct ShowInput {
   int button_nc;
 };
 
-static const int kMaxActions = 8;
+static const int kMaxActions = 16;       // verschiedene IDs
+static const int kMaxActionEntries = 32;  // Einträge samt Wiederholungen (Gewicht)
 
 void settings_set_defaults(Settings* settings);
 bool settings_apply_show(Settings* settings, const ShowInput* in, const char** error);

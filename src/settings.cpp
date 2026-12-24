@@ -173,6 +173,7 @@ void settings_set_defaults(Settings* settings) {
   settings->beep = 1;
   settings->beep_passive = 0;
   settings->button_nc = 0;
+  settings->miss_action = -1;
 }
 
 bool settings_apply_show(Settings* settings, const ShowInput* in, const char** error) {
@@ -247,18 +248,39 @@ bool settings_apply_show(Settings* settings, const ShowInput* in, const char** e
   }
 
   int ids[kMaxActions];
-  const int parsed = parse_action_ids(in->actions ? in->actions : "", ids, kMaxActions);
+  uint8_t weights[kMaxActions];
+  const int parsed = parse_action_ids(in->actions ? in->actions : "", ids, weights, kMaxActions,
+                                      kMaxActionEntries);
   if (parsed == -1) {
     *error = "Aktionen sind Funktions- oder Widget-IDs, getrennt durch Komma";
     return false;
   }
   if (parsed == -2) {
-    *error = "Höchstens 8 Aktionen";
+    *error = "Höchstens 16 verschiedene Aktionen";
     return false;
   }
-  if (!format_action_ids(ids, parsed, next.actions, sizeof(next.actions))) {
+  if (parsed == -3) {
+    *error = "Höchstens 32 Einträge, Wiederholungen mitgezählt";
+    return false;
+  }
+  if (!format_action_ids(ids, weights, parsed, next.actions, sizeof(next.actions))) {
     *error = "Aktionsliste ist zu lang";
     return false;
+  }
+
+  const char* miss = in->miss_action ? in->miss_action : "";
+  while (*miss == ' ') {
+    miss++;
+  }
+  if (*miss == '\0') {
+    next.miss_action = -1;
+  } else {
+    uint32_t miss_id = 0;
+    if (*miss < '0' || *miss > '9' || !parse_u32(miss, &miss_id) || miss_id > 1000000u) {
+      *error = "Nieten-Aktion ist eine einzelne ID oder leer";
+      return false;
+    }
+    next.miss_action = (int32_t)miss_id;
   }
 
   uint32_t pulse = 0;

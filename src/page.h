@@ -163,7 +163,7 @@ button.tiny { padding: .45rem .7rem; margin: .3rem .3rem 0 0; font-size: .85rem;
       <div id="actBox">
         <label for="actions">Aktions-IDs, kommagetrennt</label>
         <input id="actions" name="actions" inputmode="numeric" placeholder="12, 15, 18" spellcheck="false">
-        <p class="hint">Bei mehreren IDs wird bei jedem Treffer eine andere genommen. Eine schon laufende Funktion startet QLC+ nicht erneut.</p>
+        <p class="hint">Bis zu 16 verschiedene IDs. Bei mehreren IDs wird bei jedem Treffer eine andere genommen. Eine ID mehrfach eintragen erhöht ihre Chance, z. B. 12, 12, 15 (höchstens 32 Einträge). Eine schon laufende Funktion startet QLC+ nicht erneut.</p>
         <div id="loadBox">
           <button type="button" class="ghost tiny" id="loadFns">Funktionen laden</button>
           <button type="button" class="ghost tiny" id="loadWidgets">Widgets laden</button>
@@ -184,6 +184,9 @@ button.tiny { padding: .45rem .7rem; margin: .3rem .3rem 0 0; font-size: .85rem;
         <p class="hint">Universe 1 hört in QLC+ auf UDP 7700. Im Eingangsprofil den Assistenten laufen lassen und hier „Test“ drücken.</p>
         <p class="hint">Mit Aktions-IDs geht ein Treffer an Pfad/ID, bei /retro/aktion und 1, 2, 3 also an /retro/aktion/1 bis /3. Ohne IDs an den Pfad selbst.</p>
       </div>
+      <label for="miss_action">Nieten-Aktion, eine ID</label>
+      <input id="miss_action" name="miss_action" inputmode="numeric" placeholder="leer = Stille" spellcheck="false">
+      <p class="hint">Wird bei jedem Druck ohne Treffer ausgelöst, genauso wie eine Treffer-Aktion (bei OSC also an Pfad/ID). Während der Sperrzeit nach einem Treffer bleibt es still.</p>
       <label for="pulse_ms">Impulsdauer (ms)</label>
       <input id="pulse_ms" name="pulse_ms" type="number" min="30" max="60000" value="200">
       <p class="hint">So lange bleibt ein Button, ein OSC-Wert oder eine Impuls-Funktion aktiv. „Funktion starten“ wartet diese Zeit nicht ab.</p>
@@ -252,6 +255,7 @@ function fill(s) {
   $("osc_port").value = s.osc_port;
   $("osc_path").value = s.osc_path;
   $("actions").value = s.actions;
+  $("miss_action").value = s.miss_action || "";
   $("pulse_ms").value = s.pulse_ms;
   $("qlc_user").value = s.user;
   $("ssid").value = s.ssid;
@@ -392,10 +396,9 @@ function renderList(raw, kind) {
 function toggleId(id) {
   const field = $("actions");
   const ids = field.value.split(/[,;\s]+/).map((s) => s.trim()).filter(Boolean);
-  const at = ids.indexOf(id);
-  if (at >= 0) ids.splice(at, 1);
-  else ids.push(id);
-  field.value = ids.join(",");
+  const rest = ids.filter((x) => x !== id);
+  if (rest.length === ids.length) rest.push(id);
+  field.value = rest.join(",");
 }
 
 async function queryQlc(cmd) {

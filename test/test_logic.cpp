@@ -52,20 +52,39 @@ static void test_chance() {
 }
 
 static void test_pick() {
-  EXPECT(pick_action(0, -1, 0) == -1);
-  EXPECT(pick_action(1, -1, 99) == 0);
-  EXPECT(pick_action(3, -1, 5) == 2);
-  EXPECT(pick_action(3, 0, 0) == 1);
-  EXPECT(pick_action(3, 0, 1) == 2);
-  EXPECT(pick_action(3, 2, 0) == 0);
-  EXPECT(pick_action(3, 2, 1) == 1);
+  const uint8_t even[] = {1, 1, 1, 1};
+  EXPECT(pick_action(even, 0, -1, 0) == -1);
+  EXPECT(pick_action(even, 1, -1, 99) == 0);
+  EXPECT(pick_action(even, 3, -1, 5) == 2);
+  EXPECT(pick_action(even, 3, 0, 0) == 1);
+  EXPECT(pick_action(even, 3, 0, 1) == 2);
+  EXPECT(pick_action(even, 3, 2, 0) == 0);
+  EXPECT(pick_action(even, 3, 2, 1) == 1);
   bool saw_repeat = false;
   for (uint32_t r = 0; r < 30; r++) {
-    if (pick_action(4, 1, r) == 1) {
+    if (pick_action(even, 4, 1, r) == 1) {
       saw_repeat = true;
     }
   }
   EXPECT(!saw_repeat);
+
+  // Gewichte 3:1:1 ohne Vorgänger: über einen vollen Zyklus genau 3:1:1.
+  const uint8_t heavy[] = {3, 1, 1};
+  int seen[3] = {0, 0, 0};
+  for (uint32_t r = 0; r < 5; r++) {
+    seen[pick_action(heavy, 3, -1, r)]++;
+  }
+  EXPECT(seen[0] == 3 && seen[1] == 1 && seen[2] == 1);
+  // Nach der 0 fällt deren Gewicht weg, 1 und 2 teilen sich den Wurf.
+  for (uint32_t r = 0; r < 10; r++) {
+    EXPECT(pick_action(heavy, 3, 0, r) != 0);
+  }
+  // Nach der 1 bleibt 3:1 zwischen 0 und 2.
+  int after[3] = {0, 0, 0};
+  for (uint32_t r = 0; r < 4; r++) {
+    after[pick_action(heavy, 3, 1, r)]++;
+  }
+  EXPECT(after[0] == 3 && after[1] == 0 && after[2] == 1);
 }
 
 static void expect_packet(const char* path, float value, const char* hex) {
@@ -104,17 +123,24 @@ static void test_osc() {
 
 static void test_actions() {
   int ids[8];
-  EXPECT(parse_action_ids("", ids, 8) == 0);
-  EXPECT(parse_action_ids("12, 15; 12", ids, 8) == 2);
-  EXPECT(ids[0] == 12 && ids[1] == 15);
-  EXPECT(parse_action_ids("12, Szene", ids, 8) == -1);
-  EXPECT(parse_action_ids("1,2,3,4,5,6,7,8,9", ids, 8) == -2);
+  uint8_t w[8];
+  EXPECT(parse_action_ids("", ids, w, 8, 16) == 0);
+  EXPECT(parse_action_ids("12, 15; 12", ids, w, 8, 16) == 2);
+  EXPECT(ids[0] == 12 && ids[1] == 15 && w[0] == 2 && w[1] == 1);
+  EXPECT(parse_action_ids("12, Szene", ids, w, 8, 16) == -1);
+  EXPECT(parse_action_ids("1,2,3,4,5,6,7,8,9", ids, w, 8, 16) == -2);
+  EXPECT(parse_action_ids("1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8", ids, w, 8, 16) == 8);
+  EXPECT(parse_action_ids("1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,8", ids, w, 8, 16) == -3);
   char text[32];
-  EXPECT(format_action_ids(ids, 0, text, sizeof(text)));
+  EXPECT(format_action_ids(ids, w, 0, text, sizeof(text)));
   EXPECT(strcmp(text, "") == 0);
   const int sample[] = {4, 9};
-  EXPECT(format_action_ids(sample, 2, text, sizeof(text)));
+  const uint8_t once[] = {1, 1};
+  EXPECT(format_action_ids(sample, once, 2, text, sizeof(text)));
   EXPECT(strcmp(text, "4,9") == 0);
+  const uint8_t heavy[] = {3, 1};
+  EXPECT(format_action_ids(sample, heavy, 2, text, sizeof(text)));
+  EXPECT(strcmp(text, "4,4,4,9") == 0);
 }
 
 static void test_json() {
@@ -137,6 +163,7 @@ static ShowInput sample_input() {
   in.osc_port = "7700";
   in.osc_path = "/grobhand/hit";
   in.actions = "12, 15, 12";
+  in.miss_action = "";
   in.pulse_ms = "200";
   in.qlc_user = "";
   in.qlc_pass = "";
@@ -171,8 +198,9 @@ static void test_settings() {
   EXPECT(settings.mode == MODE_FUNCTION_PULSE);
   EXPECT(settings.led_wifi == 1);
   EXPECT(settings.beep == 1);
-  EXPECT(strcmp(settings.actions, "12,15") == 0);
+  EXPECT(strcmp(settings.actions, "12,12,15") == 0);
   EXPECT(strcmp(settings.qlc_pass, "geheim") == 0);
+  EXPECT(settings.miss_action == -1);
 
   in.qlc_pass = "";
   in.probability = "8.5";
@@ -192,6 +220,34 @@ static void test_settings() {
   in.mode = "osc";
   in.osc_path = "hit";
   EXPECT(!settings_apply_show(&settings, &in, &error));
+
+  in = sample_input();
+  in.actions = "10,11,12,13,14,16,17,18,19,20,21,22,23,24,25,26";
+  in.miss_action = "15";
+  EXPECT(settings_apply_show(&settings, &in, &error));
+  EXPECT(strcmp(settings.actions, "10,11,12,13,14,16,17,18,19,20,21,22,23,24,25,26") == 0);
+  EXPECT(settings.miss_action == 15);
+  in.actions = "10,11,12,13,14,16,17,18,19,20,21,22,23,24,25,26,27";
+  EXPECT(!settings_apply_show(&settings, &in, &error));
+  in = sample_input();
+  in.actions = "999990,999991,999992,999993,999994,999995,999996,999997,"
+               "999998,999999,1000000,99999,99998,99997,99996,99995";
+  EXPECT(settings_apply_show(&settings, &in, &error));
+  in = sample_input();
+  in.actions = "12, 15, 12, 18, 12";
+  EXPECT(settings_apply_show(&settings, &in, &error));
+  EXPECT(strcmp(settings.actions, "12,12,12,15,18") == 0);
+  in.actions = "1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1";
+  EXPECT(!settings_apply_show(&settings, &in, &error));
+
+  in = sample_input();
+  in.miss_action = "15, 16";
+  EXPECT(!settings_apply_show(&settings, &in, &error));
+  in.miss_action = "Niete";
+  EXPECT(!settings_apply_show(&settings, &in, &error));
+  in.miss_action = "  ";
+  EXPECT(settings_apply_show(&settings, &in, &error));
+  EXPECT(settings.miss_action == -1);
 
   in = sample_input();
   in.host = "nicht erlaubt";
